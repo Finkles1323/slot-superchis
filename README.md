@@ -6,6 +6,10 @@ Browse your games as a shelf of cartridges on a Game Boy Advance. SlotShelves la
 
 > **Run SlotShelves.gba as a game. Never flash it or rename it to .fw.** This build starts from SDRAM.
 
+| SlotShelves on Game Boy Advance | Kaico Ultimate GBA-Cart |
+| :---: | :---: |
+| ![Advance Wars selected on the GBA shelf, showing game 4 of 113](docs/gba-shelf.jpg) | ![Translucent Kaico Ultimate GBA-Cart with the SuperFW label](docs/kaico-cart.jpg) |
+
 ## Credits
 
 This project builds directly on [SuperFW by David Guillen Fandos (davidgfnet)](https://github.com/davidgfnet/superfw). SuperFW provides the firmware, hardware drivers, file browser, game loading, patching and save handling.
