@@ -1,5 +1,7 @@
 # SlotShelves for SuperChis
 
+[![Download Latest Beta — v0.1.0 ZIP](https://img.shields.io/badge/Download_Latest_Beta-v0.1.0_ZIP-16803c?style=for-the-badge&logo=github)](https://github.com/Finkles1323/slot-superchis/releases/download/v0.1.0-beta/SlotShelves-v0.1.0-beta.zip)
+
 ![Beta](https://img.shields.io/badge/status-beta-orange) ![SuperChis](https://img.shields.io/badge/Kaico-SuperChis-166477) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
 
 Browse your games as a shelf of cartridges on a Game Boy Advance. SlotShelves launches from the installed SuperFW browser on Kaico SuperChis and uses SuperFW for game loading and saves.
