@@ -12,6 +12,8 @@ Browse your games as a shelf of cartridges on a Game Boy Advance. SlotShelves la
 
 ## Credits
 
+[Finkles1323](https://github.com/Finkles1323) led the SuperChis port and tested it on real hardware. OpenAI Codex contributed to the shelf code, debugging, build scripts and documentation.
+
 This project builds directly on [SuperFW by David Guillen Fandos (davidgfnet)](https://github.com/davidgfnet/superfw). SuperFW provides the firmware, hardware drivers, file browser, game loading, patching and save handling.
 
 [FrankieT19’s slot. advance](https://github.com/FrankieT19/slot-advance) brought the shelf concept to GBA and provides the fallback cartridge images and artwork format used here. The original [slot.](https://github.com/slot-cfw/slot) was created by Brandon Kowalski and contributors. Credit for the realistic cartridge artwork goes to Markus (MarkusMaribu). See the [original artwork and component notices](https://github.com/FrankieT19/slot-advance/blob/ee9ab7ca2d017531ae572f2cd6b1bd63e5a81cf0/NOTICE.md).
