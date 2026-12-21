@@ -1,0 +1,275 @@
+diff --git a/Makefile b/Makefile
+index 402909e..90c935b 100644
+--- a/Makefile
++++ b/Makefile
+@@ -5,8 +5,10 @@ VERSION_SLUG_WORD := $(shell git rev-parse --short=8 HEAD || echo FFFFFFFF)
+ PREFIX		:= arm-none-eabi-
+ CC		:= $(PREFIX)gcc
+ CXX		:= $(PREFIX)g++
++CPP             := $(PREFIX)cpp
+ OBJDUMP		:= $(PREFIX)objdump
+ OBJCOPY		:= $(PREFIX)objcopy
++PYTHON          ?= python3
+ 
+ COMPRESSION_RATIO ?= 4
+ 
+@@ -27,7 +29,7 @@ else ifeq ($(BOARD),sd)
+   MAXFSIZE = 512
+   FWFLAVOUR = "SD"
+ else ifeq ($(BOARD),chis)
+-  GLOBAL_DEFINES += -DSUPPORT_NORGAMES -DSUPERCHIS_IO -DFONTS_EXT
++  GLOBAL_DEFINES += -DSUPPORT_NORGAMES -DSUPERCHIS_IO -DFONTS_EXT -DSLOT_ADVANCE_UI -DSLOT_ADVANCE_CHAINLOAD
+   BUNDLE_GBC_EMULATOR = 1
+   BUNDLE_OTHER_EMULATORS = 1
+   # Can't be over 2MiB (hardlimit)
+@@ -173,7 +175,7 @@ all:	$(FWBINFILES) $(BIEMUFILES) directsave.payload ingame_trampoline.payload
+ 	$(CC) $(CFLAGS) -o firmware.elf rom_boot.S -T ldscripts/gba_romboot.ld -nostartfiles -nostdlib -Wl,--defsym,MAX_FLASH_SIZE=$(MAXFSIZE)K
+ 	$(OBJCOPY) --output-target=binary firmware.elf superfw.gba
+ 	# Fix the header/checksum.
+-	./tools/fw-fixer.py superfw.gba
++	$(PYTHON) tools/fw-fixer.py superfw.gba
+ 
+ firmware.ewram.gba: $(INFILES) ingamemenu.payload superfw.dldi.payload directsave.payload ingame_trampoline.payload src/autogen/sighash.h src/autogen/messages_data.h ldscripts/gba_ewram.ld.i
+ 	# Build the actual firmware image
+@@ -202,13 +204,13 @@ ingame_trampoline.payload:	src/ingame_trampoline.S
+ 	$(OBJCOPY) --output-target=binary ingame_trampoline.elf ingame_trampoline.payload
+ 
+ src/autogen/messages_data.h:	res/messages.py
+-	mkdir -p src/autogen/ && ./res/messages.py h main > $@
++	mkdir -p src/autogen/ && $(PYTHON) res/messages.py h main > $@
+ 
+ src/autogen/menu_messages.h:	res/messages.py
+-	mkdir -p src/autogen/ && ./res/messages.py h menu > $@
++	mkdir -p src/autogen/ && $(PYTHON) res/messages.py h menu > $@
+ 
+ src/autogen/sighash.h:	src/save_signatures.h
+-	mkdir -p src/autogen/ && ./tools/gensighash.py $< --max-ops=1 > $@
++	mkdir -p src/autogen/ && $(PYTHON) tools/gensighash.py $< --max-ops=1 > $@
+ 
+ firmware.ewram.gba.comp:	firmware.ewram.gba ./upkr.elf
+ 	./upkr.elf -l $(COMPRESSION_RATIO) $< $@
+@@ -223,7 +225,7 @@ firmware.ewram.gba.comp:	firmware.ewram.gba ./upkr.elf
+ 	./apultra.elf $< $@
+ 
+ %.ld.i:	%.ld
+-	cpp $< -o $@
++	$(CPP) $< -o $@
+ 
+ apultra.elf:	tools/apultra.cc
+ 	g++ -std=c++20 -O3 $< -o $@
+diff --git a/rom_boot.S b/rom_boot.S
+index 35be4e1..0fc4608 100644
+--- a/rom_boot.S
++++ b/rom_boot.S
+@@ -208,6 +208,14 @@ main:
+ 
+   @ Figure out whether this payload is running on FW flash or on SDRAM.
+   @ Place the mode (0x4 for flash or 0x5 for sdram) in r12
++  #ifdef SLOT_ADVANCE_CHAINLOAD
++  @ The slot. advance prototype is deliberately a chain-load-only image.
++  @ SuperChis' normal-map state can make the mirror heuristic below classify
++  @ a ROM copied to SDRAM as internal flash, which simply reboots the installed
++  @ firmware after showing the SuperFW logo.  Select the known launch mapping
++  @ explicitly and never distribute this build as a flashable .fw image.
++  mov r12, $0x5
++  #else
+   mov r0, $GAMEPAK_BASEADDR
+   mov r1, $(32 / 4 - 1)  @ Number of blocks to check
+   mov r12, $0x4          @ Assume booting from flash
+@@ -224,6 +232,7 @@ main:
+ 
+     subs r1, $1
+     bne 1b
++  #endif
+ 
+   @ Unconditionally set the guessed mode, to ensure the map is not bonkers
+   @ (like in the Flash case when WE=0, I suspect a CPLD bug)
+diff --git a/src/menu.c b/src/menu.c
+index 78bab81..6de9020 100644
+--- a/src/menu.c
++++ b/src/menu.c
+@@ -1392,7 +1392,108 @@ void render_flashbrowser(volatile uint8_t *frame) {
+ }
+ #endif
+ 
++#ifdef SLOT_ADVANCE_UI
++static const char *const shelves[]={"/Games/GBA/","/Games/GB/","/Games/GBC/"};
++static const char *const systems[]={"GBA","GB","GBC"};
++static int shelf=-1, positions[3], slide, cached[3];
++static bool loaded[3];
++
++static void select_shelf(int n) {
++  if(shelf>=0) positions[shelf]=smenu.browser.selector;
++  shelf=n;
++  slide=0;
++  for(int i=0;i<3;i++) cached[i]=-1;
++  strcpy(smenu.browser.cpath,n<0?"/":shelves[n]);
++  smenu.browser.selector=smenu.browser.filecount=smenu.browser.dispentries=0;
++  memset(smenu.browser.selhist,0,sizeof(smenu.browser.selhist));
++  browser_reload();
++  if(n<0) return;
++  int k=0;
++  for(int i=0;i<smenu.browser.dispentries;i++){
++    t_centry *e=sdr_state->filefilter[i];
++    const char *ext=find_extension(e->fname);
++    if(!e->isdir && ext && !strcasecmp(ext,systems[n]) &&
++       strlen(e->fname)+strlen(shelves[n])<MAX_FN_LEN-8)
++      sdr_state->filefilter[k++]=e;
++  }
++  smenu.browser.dispentries=k;
++  smenu.browser.selector=k?MIN(positions[n],k-1):0;
++}
++
++static unsigned art_color(unsigned p){
++  return 24+((p>>10)&31)*5/32*36+((p>>5)&31)*6/32*6+(p&31)*6/32;
++}
++static bool read_cart(const char *path,uint16_t *dst,unsigned w,unsigned h){
++  FIL f;
++  if(f_open(&f,path,FA_READ)!=FR_OK) return false;
++  UINT got;
++  uint8_t hdr[54];
++  bool ok=f_size(&f)==54+w*h*2 && f_read(&f,hdr,54,&got)==FR_OK && got==54 &&
++    hdr[0]=='B' && hdr[1]=='M' && hdr[10]==54 && hdr[18]==w && hdr[22]==h &&
++    hdr[28]==16 && !hdr[30];
++  for(unsigned y=0;ok && y<h;y++){
++    uint16_t row[120];
++    ok=f_read(&f,row,w*2,&got)==FR_OK && got==w*2;
++    if(ok) for(unsigned x=0;x<w;x+=2){
++      unsigned a=row[x],b=row[x+1];
++      dst[((h-y-1)*w+x)/2]=(a==0x7c1f?BG_COLOR:art_color(a)) |
++        ((b==0x7c1f?BG_COLOR:art_color(b))<<8);
++    }
++  }
++  f_close(&f);
++  return ok;
++}
++static void draw_shelf(volatile uint8_t *frame){
++  objnum=0;
++  for(unsigned i=0;i<180;i++)
++    MEM_PALETTE[24+i]=(i/36*31/4)|((i/6%6*31/5)<<5)|((i%6*31/5)<<10);
++  int count=smenu.browser.dispentries,sel=smenu.browser.selector;
++  char tmp[40];
++  npf_snprintf(tmp,sizeof(tmp),"slot.  /  %s",systems[shelf]);
++  draw_text_ovf(tmp,frame,6,0,146);
++  npf_snprintf(tmp,sizeof(tmp),"%d / %d",count?sel+1:0,count);
++  draw_rightj_text(tmp,frame,234,0);
++  if(!count) draw_central_text(shelves[shelf],frame,120,68);
++  int w=shelf?104:120,h=shelf?112:71;
++  for(int d=-1;d<=1;d++){
++    int idx=sel+d;
++    if(idx<0 || idx>=count) continue;
++    int bank=idx%3;
++    uint16_t *pixels=(uint16_t*)(sdr_state->scratch+bank*12288);
++    char stem[MAX_FN_LEN],path[320];
++    strcpy(stem,sdr_state->filefilter[idx]->fname);
++    char *dot=strrchr(stem,'.');
++    if(dot) *dot=0;
++    if(cached[bank]!=idx){
++      cached[bank]=idx;
++      npf_snprintf(path,sizeof(path),"/SYSTEM/SLOT/CARTS/%s/%s.bmp",systems[shelf],stem);
++      loaded[bank]=read_cart(path,pixels,w,h);
++      if(!loaded[bank]){
++        npf_snprintf(path,sizeof(path),"/SYSTEM/SLOT/%s.bmp",systems[shelf]);
++        loaded[bank]=read_cart(path,pixels,w,h);
++      }
++    }
++    int left=120-w/2+d*(w+12)+slide,top=72-h/2;
++    int start=MAX(0,-left),end=MIN(w,240-left);
++    if(end>start){
++      if(loaded[bank]){
++        for(int y=0;y<h;y++)
++          dma_memcpy16(frame+(top+y)*240+left+start,pixels+(y*w+start)/2,(end-start)/2);
++      }else if(end-start>=8)
++        draw_box_full(frame,left+start,left+end,top,top+h,FG_COLOR,HI_COLOR);
++    }
++    if(!d) draw_central_text_ovf(stem,frame,120,128,228);
++  }
++  slide=slide/4*2;
++  dma_memset16(frame+144*240,dup8(FG_COLOR),1920);
++  draw_central_text("L/R Shelf   A Play   B Files",frame,120,144);
++}
++#endif
+ void render_browser(volatile uint8_t *frame) {
++#ifdef SLOT_ADVANCE_UI
++  if(shelf>=0){draw_shelf(frame);return;}
++#endif
++
+   // Render bar below to show path URI
+   dma_memset16(&frame[240*144], dup8(FG_COLOR), 240*16/2);
+ 
+@@ -2134,7 +2235,14 @@ void menu_init(int sram_testres) {
+ 
+   // Reset the file browser as well.
+   strcpy(smenu.browser.cpath, "/");
++#ifdef SLOT_ADVANCE_UI
++  f_mkdir("/Games");
++  for(int i=0;i<3;i++) f_mkdir(shelves[i]);
++  select_shelf(0);
++  while(curr_pressed_keys() & KEY_BUTTA) {}
++#else
+   browser_reload();
++#endif
+   flashbrowser_reload();
+ 
+   // Load recent ROMs (we could disable this for speed)
+@@ -2143,6 +2251,10 @@ void menu_init(int sram_testres) {
+   reload_theme(menu_theme);
+ 
+   smenu.menu_tab = (recent_menu && smenu.recent.maxentries) ? MENUTAB_RECENT : MENUTAB_ROMBROWSE;
++#ifdef SLOT_ADVANCE_UI
++  if (!strcmp(smenu.browser.cpath, "/Games/GBA/"))
++    smenu.menu_tab = MENUTAB_ROMBROWSE;
++#endif
+ 
+   // Load icons into VRAM
+   dma_memcpy16(MEM_VRAM_OBJS, icons_img, sizeof(icons_img) / 2);
+@@ -2881,6 +2993,29 @@ static void keypress_menu_recent(unsigned newkeys) {
+ }
+ 
+ static void keypress_menu_browse(unsigned newkeys) {
++#ifdef SLOT_ADVANCE_UI
++  if(shelf>=0){
++    int n=smenu.browser.dispentries;
++    if(newkeys&KEY_BUTTB) select_shelf(-1);
++    else if(newkeys&KEY_BUTTSTA) smenu.menu_tab=MENUTAB_SETTINGS;
++    else if(n){
++      int delta=newkeys&KEY_BUTTLEFT?-1:newkeys&KEY_BUTTRIGHT?1:newkeys&KEY_BUTTUP?-5:newkeys&KEY_BUTTDOWN?5:0;
++      if(delta){
++        smenu.browser.selector=((smenu.browser.selector+delta)%n+n)%n;
++        slide=n>1?(delta>0?48:-48):0;
++      }else if(newkeys&KEY_BUTTA){
++        t_centry *e=sdr_state->filefilter[smenu.browser.selector];
++        char path[MAX_FN_LEN];
++        strcpy(path,shelves[shelf]);
++        strcat(path,e->fname);
++        for(int i=0;i<3;i++) cached[i]=-1;
++        browser_open(path,e->filesize);
++      }
++    }
++    return;
++  }
++#endif
++
+   if (smenu.browser.dispentries) {
+     // Move menu up and down
+     if (newkeys & KEY_BUTTUP)
+@@ -3276,6 +3411,19 @@ void menu_keypress(unsigned newkeys) {
+     }
+   } else {
+     // Menu change via trigger buttons
++#ifdef SLOT_ADVANCE_UI
++    if(smenu.menu_tab==MENUTAB_ROMBROWSE && shelf>=0 && (newkeys&(KEY_BUTTL|KEY_BUTTR))){
++      select_shelf((shelf+(newkeys&KEY_BUTTL?2:1))%3);
++      return;
++    }
++    if(newkeys&KEY_BUTTSTA && (shelf<0 || smenu.menu_tab!=MENUTAB_ROMBROWSE)){
++      smenu.menu_tab=MENUTAB_ROMBROWSE;
++      select_shelf(shelf<0?0:shelf);
++      return;
++    }
++    if(shelf>=0 && smenu.menu_tab!=MENUTAB_ROMBROWSE && (newkeys&(KEY_BUTTL|KEY_BUTTR)))
++      select_shelf(-1);
++#endif
+     int mintab = (recent_menu && smenu.recent.maxentries) ? MENUTAB_RECENT : MENUTAB_ROMBROWSE;
+     if (newkeys & KEY_BUTTL)
+       smenu.menu_tab = MAX((int)smenu.menu_tab - 1, mintab);
